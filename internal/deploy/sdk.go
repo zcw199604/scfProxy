@@ -65,8 +65,14 @@ func SafeError(err error) error {
 	if errors.As(err, &sdkErr) {
 		message = fmt.Sprintf("腾讯云 API 错误 %s (RequestId: %s)", sdkErr.GetCode(), sdkErr.GetRequestId())
 	}
+	return errors.New(Redact(message))
+}
+
+// Redact 隐藏文本中与凭证环境变量匹配的值。
+func Redact(message string) string {
 	var secrets []string
-	for _, name := range []string{"TENCENTCLOUD_SECRET_ID", "TENCENTCLOUD_SECRET_KEY", "TENCENTCLOUD_SESSION_TOKEN", "SCFPROXY_TOKEN"} {
+	for _, name := range []string{"TENCENTCLOUD_SECRET_ID", "TENCENTCLOUD_SECRET_KEY", "TENCENTCLOUD_SESSION_TOKEN", "SCFPROXY_TOKEN",
+		"ALIBABA_CLOUD_ACCESS_KEY_ID", "ALIBABA_CLOUD_ACCESS_KEY_SECRET", "ALIBABA_CLOUD_SECURITY_TOKEN"} {
 		if value := os.Getenv(name); value != "" {
 			secrets = append(secrets, value)
 		}
@@ -76,7 +82,7 @@ func SafeError(err error) error {
 	for _, secret := range secrets {
 		message = strings.ReplaceAll(message, secret, "[已隐藏]")
 	}
-	return errors.New(message)
+	return message
 }
 
 var _ SCFAPI = (*scf.Client)(nil)

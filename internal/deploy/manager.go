@@ -176,7 +176,7 @@ func (m *Manager) deployOne(ctx context.Context, o Options, e Endpoint) Result {
 			result.Err = getErr
 			return result
 		}
-		if current == nil || current.Response == nil || !managed(e.Function, value(current.Response.Description), o.Prefix) {
+		if current == nil || current.Response == nil || !Managed(e.Function, value(current.Response.Description), o.Prefix) {
 			result.Err = errors.New("拒绝更新：函数前缀或Description不属于scfproxy")
 			return result
 		}
@@ -375,8 +375,13 @@ func endpointURL(desc string) (string, error) {
 	if address == "" {
 		address = cfg.NetConfig.ExtranetURL
 	}
-	u, err := url.Parse(address)
-	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" {
+	return WSURL(address)
+}
+
+// WSURL 校验外网地址并转换为 WebSocket 地址，保留路径和查询参数。
+func WSURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || strings.Contains(raw, "#") {
 		return "", errors.New("触发器未返回有效外网地址")
 	}
 	switch u.Scheme {
@@ -461,7 +466,9 @@ func (m *Manager) functionURL(ctx context.Context, api SCFAPI, name string, crea
 	}
 	return "", errors.New("创建触发器失败")
 }
-func managed(name, description, prefix string) bool {
+
+// Managed 判断函数名前缀和描述是否都属于 scfproxy。
+func Managed(name, description, prefix string) bool {
 	return strings.HasPrefix(name, prefix+"-") && description == "scfproxy"
 }
 func (m *Manager) List(ctx context.Context, regions []string, prefix string) ([]Result, error) {
@@ -489,7 +496,7 @@ func (m *Manager) List(ctx context.Context, regions []string, prefix string) ([]
 			}
 			page := resp.Response
 			for _, f := range page.Functions {
-				if f == nil || !managed(value(f.FunctionName), value(f.Description), prefix) {
+				if f == nil || !Managed(value(f.FunctionName), value(f.Description), prefix) {
 					continue
 				}
 				item := Result{Endpoint: Endpoint{Region: region, Function: value(f.FunctionName)}, Description: value(f.Description), Status: value(f.Status)}
@@ -525,7 +532,7 @@ func (m *Manager) Delete(ctx context.Context, items []Result, prefix string) []R
 			item.Err = err
 			continue
 		}
-		if !managed(item.Function, item.Description, prefix) {
+		if !Managed(item.Function, item.Description, prefix) {
 			item.Err = errors.New("拒绝删除不匹配前缀和描述的函数")
 			continue
 		}
@@ -547,7 +554,7 @@ func (m *Manager) Delete(ctx context.Context, items []Result, prefix string) []R
 			item.Err = err
 			continue
 		}
-		if current == nil || current.Response == nil || !managed(item.Function, value(current.Response.Description), prefix) {
+		if current == nil || current.Response == nil || !Managed(item.Function, value(current.Response.Description), prefix) {
 			item.Err = errors.New("删除前描述复核不匹配")
 			continue
 		}

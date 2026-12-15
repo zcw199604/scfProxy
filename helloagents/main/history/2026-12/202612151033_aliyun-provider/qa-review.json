@@ -1,0 +1,184 @@
+{
+  "schema_version": 3,
+  "qa_mode": "deep",
+  "scope": "CLI deploy、list、delete 支持 --provider aliyun，不含 pool、固定 IP 和 pkg/",
+  "outcome": "findings",
+  "gate_status": "passed",
+  "conclusion": "本地验证与 cn-hangzhou 上云验收全部通过，发现项均已修复；其他地域仅验证 list，未验证部署。",
+  "findings": [
+    {
+      "severity": "P1",
+      "status": "resolved",
+      "title": "无效凭证 404 InvalidAccessKeyId.NotFound 被误判为资源不存在",
+      "evidence": "真实调用复现；改为精确匹配错误码，变异测试可拦住"
+    },
+    {
+      "severity": "P1",
+      "status": "resolved",
+      "title": "ZIP 自定义运行时不返回 state，部署等待直至超时",
+      "evidence": "首次验收失败；空状态视为就绪后第二次验收通过"
+    },
+    {
+      "severity": "P1",
+      "status": "resolved",
+      "title": "更新前归属复核缺少测试保护",
+      "evidence": "变异测试存活；补三个用例后可拦住"
+    },
+    {
+      "severity": "P2",
+      "status": "resolved",
+      "title": "WSURL 对 ws/wss 未规范化，与重构前不一致",
+      "evidence": "恢复 u.String() 并补用例"
+    }
+  ],
+  "file_references": [
+    "internal/deploy/aliyun/manager.go",
+    "internal/deploy/aliyun/errors.go",
+    "internal/deploy/manager.go",
+    "cmd/scfproxy/main.go"
+  ],
+  "commands": [
+    {
+      "command": "gofmt -l .",
+      "result": "passed",
+      "note": "无输出"
+    },
+    {
+      "command": "go vet ./...",
+      "result": "passed",
+      "note": "通过"
+    },
+    {
+      "command": "go test -race -count=1 ./...",
+      "result": "passed",
+      "note": "8 个测试包通过"
+    },
+    {
+      "command": "make package-server build-cli",
+      "result": "passed",
+      "note": "成功"
+    },
+    {
+      "command": "! go list -deps ./pkg/scfproxy ./cmd/scf-server | grep -q alibabacloud",
+      "result": "passed",
+      "note": "依赖未泄漏"
+    },
+    {
+      "command": "阿里云 cn-hangzhou 验收脚本",
+      "result": "passed",
+      "note": "deploy、重复 deploy、update-code、update-config、check、list、delete 全部成功"
+    }
+  ],
+  "task_verification": [
+    {
+      "task": "0.1",
+      "status": "passed",
+      "evidence": "git diff --stat main 对范围外目录无输出"
+    },
+    {
+      "task": "0.2",
+      "status": "passed",
+      "evidence": "依赖图检查通过，go mod tidy -diff 无输出，已有直接依赖版本未变"
+    },
+    {
+      "task": "1.1",
+      "status": "passed",
+      "evidence": "Codex 汇报先失败后通过"
+    },
+    {
+      "task": "1.2",
+      "status": "passed",
+      "evidence": "internal/deploy race 测试通过，原有断言零删除"
+    },
+    {
+      "task": "2.1",
+      "status": "passed",
+      "evidence": "真实 list 覆盖 12 个预设地域"
+    },
+    {
+      "task": "2.2",
+      "status": "passed",
+      "evidence": "真实无效凭证输出仅含错误码和 RequestId"
+    },
+    {
+      "task": "2.3",
+      "status": "passed",
+      "evidence": "遍历全部合法内存档位的测试通过"
+    },
+    {
+      "task": "3.1",
+      "status": "passed",
+      "evidence": "变异测试拦住关键回归"
+    },
+    {
+      "task": "3.2",
+      "status": "passed",
+      "evidence": "aliyun 包 race 测试通过"
+    },
+    {
+      "task": "3.3",
+      "status": "passed",
+      "evidence": "测试保持通过，腾讯云逻辑未重构"
+    },
+    {
+      "task": "4.1",
+      "status": "passed",
+      "evidence": "cmd/scfproxy 测试通过"
+    },
+    {
+      "task": "4.2",
+      "status": "passed",
+      "evidence": "CLI 上云验收通过，pool.go 无差异"
+    },
+    {
+      "task": "5.1",
+      "status": "passed",
+      "evidence": "代码通读与真实错误脱敏核对"
+    },
+    {
+      "task": "6.1",
+      "status": "passed",
+      "evidence": "README 与代码参数核对，补入验收结果"
+    },
+    {
+      "task": "7.1",
+      "status": "passed",
+      "evidence": "Claude 独立复跑全部通过"
+    },
+    {
+      "task": "7.2",
+      "status": "passed",
+      "evidence": "第二次验收 FAIL=0，GetFunction 404"
+    }
+  ],
+  "tdd": {
+    "classification": "mandatory",
+    "decision": "tdd",
+    "target_behaviors": [
+      "阿里云部署、更新、列表、删除",
+      "provider 选择与默认值",
+      "错误脱敏与归属复核"
+    ],
+    "red": {
+      "command": "go test ./internal/deploy/... ./cmd/scfproxy/",
+      "result": "failed",
+      "summary": "Codex 汇报各阶段先出现缺失符号或断言失败；误判问题由 Claude 独立复现"
+    },
+    "green": {
+      "command": "go test ./internal/deploy/... ./cmd/scfproxy/",
+      "result": "passed",
+      "summary": "实现后通过"
+    },
+    "refactor": {
+      "performed": true,
+      "command": "go test -race ./internal/...",
+      "result": "passed",
+      "summary": "整理后行为不变"
+    },
+    "verify": {
+      "command": "go test -race -count=1 ./...",
+      "result": "passed",
+      "summary": "Claude 独立复跑通过"
+    }
+  }
+}

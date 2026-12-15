@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/zcw199604/scfproxy/internal/deploy"
+	"github.com/zcw199604/scfproxy/internal/deploy/aliyun"
 )
 
 func main() {
@@ -122,12 +123,40 @@ func loadPackage(path string) ([]byte, error) {
 	}
 	return b, nil
 }
+
+type cloudManager interface {
+	Deploy(context.Context, deploy.Options) ([]deploy.Result, error)
+	List(context.Context, []string, string) ([]deploy.Result, error)
+	Delete(context.Context, []deploy.Result, string) []deploy.Result
+}
+
+var newCloudManager = func(provider string, cpu float64, waitTimeout, eipTimeout time.Duration) (cloudManager, error) {
+	if provider == "aliyun" {
+		factory, err := aliyun.NewSDKFactoryFromEnv()
+		if err != nil {
+			return nil, err
+		}
+		return &aliyun.Manager{Factory: factory, CPU: cpu, WaitTimeout: waitTimeout}, nil
+	}
+	factory, err := deploy.NewSDKFactoryFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	return &deploy.Manager{Factory: factory, WaitTimeout: waitTimeout, EgressIPTimeout: eipTimeout}, nil
+}
+
 func manage(ctx context.Context, command string, args []string, in io.Reader, out io.Writer, interactive bool) error {
 	fs := flags(command, out)
+	providerHelp := "云服务商: tencent|aliyun"
+	if command == "deploy" {
+		providerHelp += "。阿里云默认 runtime=custom.debian12、memory=128MB、timeout=3600s、max-concurrency=10"
+	}
+	provider := fs.String("provider", "tencent", providerHelp)
 	regions := fs.String("r", "", "逗号分隔的地域，例如 ap-guangzhou,ap-shanghai")
 	area := fs.String("a", "", "地域组: domestic|foreign|all，与-r互斥")
 	prefix := fs.String("prefix", "scfproxy", "函数名前缀")
 	var o deploy.Options
+	var cpu float64
 	var path string
 	var yes bool
 	waitTimeout := 3 * time.Minute
@@ -138,6 +167,7 @@ func manage(ctx context.Context, command string, args []string, in io.Reader, ou
 	}
 	packagePath := ""
 	if command == "deploy" {
+		fs.Float64Var(&cpu, "cpu", 0, "阿里云 vCPU，0 表示按内存自动计算")
 		fs.BoolVar(&o.FixedIP, "fixed-ip", false, "开启固定公网出口IP（同账号同地域共享）")
 		fs.DurationVar(&eipTimeout, "eip-timeout", 3*time.Minute, "等待固定公网IP出现的总超时")
 		fs.BoolVar(&o.UpdateCode, "update-code", false, "更新已有且属于scfproxy的函数代码，不修改配置或token")
@@ -155,7 +185,36 @@ func manage(ctx context.Context, command string, args []string, in io.Reader, ou
 	if err := parse(fs, args); err != nil {
 		return err
 	}
-	resolved, err := deploy.ResolveRegions(*regions, *area)
+	if *provider != "tencent" && *provider != "aliyun" {
+		return errors.New("provider 必须是 tencent 或 aliyun")
+	}
+	explicit := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	resolveRegions := deploy.ResolveRegions
+	if *provider == "aliyun" {
+		resolveRegions = aliyun.ResolveRegions
+		for _, name := range []string{"fixed-ip", "eip-timeout", "idle-timeout"} {
+			if explicit[name] {
+				return fmt.Errorf("阿里云不适用 --%s", name)
+			}
+		}
+		if !explicit["runtime"] {
+			o.Runtime = "custom.debian12"
+		}
+		if !explicit["memory"] {
+			o.Memory = 128
+		}
+		if !explicit["timeout"] {
+			o.Timeout = 3600
+		}
+		if !explicit["max-concurrency"] {
+			o.MaxConcurrency = 10
+		}
+		o.IdleTimeout = 0
+	} else if explicit["cpu"] {
+		return errors.New("--cpu 仅适用于 --provider aliyun")
+	}
+	resolved, err := resolveRegions(*regions, *area)
 	if err != nil {
 		return err
 	}
@@ -172,7 +231,15 @@ func manage(ctx context.Context, command string, args []string, in io.Reader, ou
 		if o.Token == "" {
 			return errors.New("缺少 SCFPROXY_TOKEN，请使用 scfproxy gen-token 生成")
 		}
-		plan, err := deploy.Plan(o)
+		var plan []deploy.Endpoint
+		if *provider == "aliyun" {
+			plan, err = aliyun.Plan(o, cpu)
+			if err == nil && cpu == 0 {
+				cpu = aliyun.AutoCPU(o.Memory)
+			}
+		} else {
+			plan, err = deploy.Plan(o)
+		}
 		if err != nil {
 			return err
 		}
@@ -180,7 +247,11 @@ func manage(ctx context.Context, command string, args []string, in io.Reader, ou
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "部署计划: runtime=%s timeout=%ds idle-timeout=%ds memory=%dMB max-concurrency=%d update-code=%v update-config=%v 共%d个函数\n", o.Runtime, o.Timeout, o.IdleTimeout, o.Memory, o.MaxConcurrency, o.UpdateCode, o.UpdateConfig, len(plan))
+		if *provider == "aliyun" {
+			fmt.Fprintf(out, "部署计划: provider=aliyun runtime=%s timeout=%ds memory=%dMB cpu=%g max-concurrency=%d update-code=%v update-config=%v 共%d个函数\n", o.Runtime, o.Timeout, o.Memory, cpu, o.MaxConcurrency, o.UpdateCode, o.UpdateConfig, len(plan))
+		} else {
+			fmt.Fprintf(out, "部署计划: runtime=%s timeout=%ds idle-timeout=%ds memory=%dMB max-concurrency=%d update-code=%v update-config=%v 共%d个函数\n", o.Runtime, o.Timeout, o.IdleTimeout, o.Memory, o.MaxConcurrency, o.UpdateCode, o.UpdateConfig, len(plan))
+		}
 		if o.FixedIP {
 			fmt.Fprintln(out, "固定出口IP已开启；固定IP网关可能产生额外费用。 ")
 			if o.Count > 1 {
@@ -194,11 +265,10 @@ func manage(ctx context.Context, command string, args []string, in io.Reader, ou
 			return err
 		}
 	}
-	factory, err := deploy.NewSDKFactoryFromEnv()
+	manager, err := newCloudManager(*provider, cpu, waitTimeout, eipTimeout)
 	if err != nil {
 		return err
 	}
-	manager := &deploy.Manager{Factory: factory, WaitTimeout: waitTimeout, EgressIPTimeout: eipTimeout}
 	if command == "deploy" {
 		results, err := manager.Deploy(ctx, o)
 		if err != nil {

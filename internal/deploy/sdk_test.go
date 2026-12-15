@@ -60,3 +60,13 @@ func TestSDKErrorCodeAndSafeDisplay(t *testing.T) {
 		t.Fatal("空错误或非 SDK 错误处理错误")
 	}
 }
+
+func TestSafeErrorRedactsAliyunCredentials(t *testing.T) {
+	t.Setenv("ALIBABA_CLOUD_ACCESS_KEY_ID", "test-ali-id")
+	t.Setenv("ALIBABA_CLOUD_ACCESS_KEY_SECRET", "test-ali-secret")
+	t.Setenv("ALIBABA_CLOUD_SECURITY_TOKEN", "test-ali-session")
+	got := SafeError(errors.New("test-ali-id test-ali-secret test-ali-session")).Error()
+	if got != "[已隐藏] [已隐藏] [已隐藏]" {
+		t.Fatalf("脱敏结果=%q", got)
+	}
+}

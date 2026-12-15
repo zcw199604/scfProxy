@@ -351,3 +351,28 @@ func TestEndpointURLFallsBackWhenWssMissing(t *testing.T) {
 		t.Fatalf("url=%s err=%v", got, err)
 	}
 }
+
+func TestWSURL(t *testing.T) {
+	for _, tt := range []struct{ raw, want string }{
+		{"https://example.test/a%2Fb?x=1", "wss://example.test/a%2Fb?x=1"},
+		{"http://example.test/a", "ws://example.test/a"},
+		{"wss://example.test/a?x=1", "wss://example.test/a?x=1"},
+		{"WSS://example.test/a?x=1", "wss://example.test/a?x=1"},
+		{"ws://example.test/a?x=1", "ws://example.test/a?x=1"},
+		{"https://:443/a", ""}, {"https://user@example.test", ""},
+		{"https://example.test/#part", ""}, {"https://example.test/#", ""}, {"ftp://example.test", ""},
+	} {
+		got, err := WSURL(tt.raw)
+		if got != tt.want || (err != nil) != (tt.want == "") {
+			t.Errorf("%q: 地址=%q，错误=%v", tt.raw, got, err)
+		}
+	}
+}
+
+func TestManaged(t *testing.T) {
+	if !Managed("edge-cn-hangzhou-1", "scfproxy", "edge") ||
+		Managed("edge2-cn-hangzhou-1", "scfproxy", "edge") ||
+		Managed("edge-cn-hangzhou-1", "other", "edge") {
+		t.Fatal("归属必须同时匹配前缀和描述")
+	}
+}

@@ -18,6 +18,11 @@ var namePattern = regexp.MustCompile(`^[A-Za-z](?:[A-Za-z0-9_-]*[A-Za-z0-9])?$`)
 
 // ResolveRegions 展开地域组或显式地域列表，并保留首次出现的顺序。
 func ResolveRegions(regions, area string) ([]string, error) {
+	return ResolveRegionsWith(regions, area, domesticRegions, foreignRegions)
+}
+
+// ResolveRegionsWith 使用指定的地域组解析地域，保留首次出现的顺序。
+func ResolveRegionsWith(regions, area string, domestic, foreign []string) ([]string, error) {
 	if (strings.TrimSpace(regions) == "") == (area == "") {
 		return nil, errors.New("必须且只能指定 -r 地域列表或 -a 地域组")
 	}
@@ -25,11 +30,11 @@ func ResolveRegions(regions, area string) ([]string, error) {
 	if area != "" {
 		switch area {
 		case "domestic":
-			selected = domesticRegions
+			selected = domestic
 		case "foreign":
-			selected = foreignRegions
+			selected = foreign
 		case "all":
-			selected = append(append([]string(nil), domesticRegions...), foreignRegions...)
+			selected = append(append([]string(nil), domestic...), foreign...)
 		default:
 			return nil, errors.New("地域组必须是 domestic、foreign 或 all")
 		}

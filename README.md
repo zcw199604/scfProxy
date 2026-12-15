@@ -2,6 +2,8 @@
 
 Go 的腾讯云 SCF WebSocket 出口隧道，包含核心库、云函数服务端及第 2 阶段部署管理 CLI。模块为 `github.com/zcw199604/scfproxy`，要求 Go 1.23 或更新版本。隧道运行时第三方依赖只有 `github.com/coder/websocket`，部署 CLI 另使用腾讯云 common/scf SDK；`gorilla/websocket` 仅用于兼容性测试。
 
+部署管理 CLI 支持腾讯云 SCF 和阿里云函数计算 FC 3.0，默认使用腾讯云。
+
 ## 架构
 
 ```text
@@ -289,6 +291,71 @@ list 分页查询并且只展示名称以 `<prefix>-` 开头、Description **精
 - 函数最长执行时间断开、其他地域的冷启动与连接表现，以及海外目标失败的具体 DNS/网络原因。
 
 本次固定 SDK 模块为 common `v1.3.210`、scf `v1.3.101`（实现时模块代理返回的最新稳定版本）。`CreateTrigger.Response.TriggerInfo` 的 SDK 类型为 `Trigger`，`ListTriggers.Response.Triggers` 为 `TriggerInfo` 列表，分别读取其 `TriggerDesc`；其余要求的创建字段均可直接设置。
+
+## 阿里云函数计算（FC 3.0）
+
+`deploy`、`list`、`delete` 使用 `--provider aliyun` 选择阿里云。部署包沿用 `make package-server` 生成的 `dist/scf-server.zip`。函数通过 `/code/scf-server` 启动并监听端口 9000，部署成功后将公网 WebSocket 地址合并到 endpoints 文件。
+
+阿里云平台省略 ZIP 部署的自定义运行时函数的状态字段，`list` 的状态列显示 `-` 属于正常。
+
+在当前环境中设置 `ALIBABA_CLOUD_ACCESS_KEY_ID`、`ALIBABA_CLOUD_ACCESS_KEY_SECRET` 和 `SCFPROXY_TOKEN`。使用 STS 临时凭证时还需设置 `ALIBABA_CLOUD_SECURITY_TOKEN`。为用于部署管理的 RAM 身份授予函数计算权限，可使用系统策略 `AliyunFCFullAccess`。该策略覆盖 FC 管理操作，若使用自定义最小权限策略，需覆盖目标函数和触发器的创建、查询、更新、列表与删除操作。运行时请勿启用茶 SDK 调试日志，包括 `DEBUG=tea`、`DEBUG=dara` 或匹配二者的设置。
+
+```bash
+make package-server build-cli
+dist/scfproxy deploy --provider aliyun -r cn-hangzhou --yes
+dist/scfproxy list --provider aliyun -a domestic
+dist/scfproxy deploy --provider aliyun -r cn-hangzhou --update-code --yes
+dist/scfproxy deploy --provider aliyun -r cn-hangzhou --update-config --memory 256 --max-concurrency 20 --yes
+dist/scfproxy delete --provider aliyun -r cn-hangzhou --yes
+```
+
+| 参数 | 阿里云默认值 | 约束 |
+|---|---|---|
+| `--runtime` | `custom.debian12` | 使用自定义运行时直接启动部署包中的二进制 |
+| `--memory` | 128 MB | 128–32768 MB，须为 64 的倍数 |
+| `--cpu` | 0（自动，128 MB 时为 0.1 vCPU） | 0.05–16 vCPU，须为 0.05 的倍数，vCPU 与内存 GB 比例为 1:4 到 1:1 |
+| `--max-concurrency` | 10 | 每实例 1–200 |
+| `--timeout` | 3600 秒 | 1–86400 秒 |
+| `--concurrency` | 8 | 大于 0，限制并发部署数 |
+| `--wait-timeout` | 3 分钟 | 大于 0，每个函数等待就绪的总超时 |
+
+自动 CPU 取不小于内存 GB 数一半的最小 0.05 vCPU 倍数。上传的 zip 经 base64 编码后须不超过 100 MB。`--update-config` 更新内存、CPU、单实例并发和按内存计算的 `GOMEMLIMIT`，省略 `--memory` 时使用 128 MB。更新保留已有 `SCFPROXY_TOKEN`、其他环境变量和层；函数详情缺少 token 时拒绝更新。
+
+- `domestic` 包含 `cn-hangzhou`、`cn-shanghai`、`cn-beijing`、`cn-shenzhen`、`cn-chengdu`、`cn-hongkong`。
+- `foreign` 包含 `ap-southeast-1`、`ap-northeast-1`、`ap-northeast-2`、`eu-central-1`、`us-east-1`、`us-west-1`。
+- `all` 合并两个地域组。显式指定地域时要求 FC 3.0 服务地址为 `fcv3.<region>.aliyuncs.com`。`me-central-1` 和金融云地域采用其他地址格式，本方案未覆盖。
+
+阿里云使用动态公网出口，`--fixed-ip`、`--eip-timeout`、`--idle-timeout` 不适用。`pool` 仍使用腾讯云。平台默认的 `fcapp.run` 域名仅用于测试，生产环境可考虑在阿里云侧绑定自定义域名。新建触发器后若 `check` 暂时失败，可稍等再试。
+
+匿名公网触发器只允许 GET，隧道使用带内 HMAC 认证。请使用高熵 token 并避免公开 URL，未通过认证的连接也可能占用实例。创建和调用 FC 资源可能产生费用，测试结束后请删除资源并用 `list` 核实。
+
+### 2026-12-15 杭州隧道实测
+
+当时用一次性工具部署现有 zip，配置为 `custom.debian12`、端口 9000、128 MB、0.1 vCPU、单实例并发 10、执行超时 3600 秒和匿名 HTTP 触发器。下表来自这次手动部署，CLI 的验收结果见下一节。
+
+| 指标 | 阿里云杭州 | 腾讯云广州 |
+|---|---|---|
+| 创建函数并拿到 URL | 2.4s | 约 27s（含 EIP） |
+| 冷启动 + 握手 | 865ms，热实例 150–270ms | 200–650ms |
+| 下行（关闭客户端限速） | 6–14 MB/s | 650KB–1MB/s |
+| 上行（关闭客户端限速） | 0.9–1.5 MB/s | 未测出 |
+| 单实例多并发 | 10 条隧道落在同一实例 | 相同 |
+| 不发 Ping 时的空闲断开 | 5 分钟内平台未断开 | 60s 断开 |
+| 10 分钟长连接（每 10s 一次 HEAD） | 正常 | 未测 |
+
+### 2026-12-15 CLI 上云验收（杭州）
+
+用 `--provider aliyun` 在 `cn-hangzhou` 完整执行一遍，各步均成功，结束后函数已删除。其他预设地域只验证过 `list` 可访问，未验证部署。
+
+| 步骤 | 耗时 | 结果 |
+|---|---|---|
+| 部署 | 约 2s | `check` 返回 200，建连+握手约 500ms |
+| 重复部署 | 约 2s | 识别为已存在，未改动函数 |
+| `--update-code` | 约 4s | token 保留，`check` 返回 200 |
+| `--update-config --memory 256 --max-concurrency 20` | 约 2s | 内存、0.15 vCPU、并发和 `GOMEMLIMIT=160MiB` 均生效，token 保留，`check` 返回 200 |
+| `delete` | 约 1s | 触发器与函数均删除，endpoints 已清理 |
+
+平台的函数列表有短暂延迟：实测新函数最多约 1 秒后才出现在 `list` 中。部署后立即 `list` 或 `delete` 若提示没有匹配函数，请稍后重试。
 
 ## 固定出口 IP 池
 

@@ -97,3 +97,10 @@ func TestReadEndpointsValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveRegionsWith(t *testing.T) {
+	got, err := ResolveRegionsWith("", "all", []string{"cn-hangzhou"}, []string{"us-east-1", "cn-hangzhou"})
+	if want := []string{"cn-hangzhou", "us-east-1"}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("地域=%v，错误=%v", got, err)
+	}
+}
